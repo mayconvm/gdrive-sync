@@ -1,0 +1,13 @@
+local_path: "./backup/data"
+drive_folder: "Backup/"
+sync_interval: 10
+watch_mode: true
+conflict_resolution: "newest"
+ignore_patterns:
+  - "*.tmp"
+  - "*.log"
+  - ".DS_Store"
+  - "Thumbs.db"
+  - ".git/*"
+  - "node_modules/*"
+  - "__pycache__/*"
