@@ -20,6 +20,7 @@ type Config struct {
 
 type State struct {
 	DriveFiles map[string]FileState `json:"drive_files"`
+	LocalFiles map[string]FileState `json:"local_files"`
 }
 
 type FileState struct {
@@ -75,6 +76,9 @@ func LoadState(path string) (*State, error) {
 
 	if state.DriveFiles == nil {
 		state.DriveFiles = make(map[string]FileState)
+	}
+	if state.LocalFiles == nil {
+		state.LocalFiles = make(map[string]FileState)
 	}
 
 	return &state, nil

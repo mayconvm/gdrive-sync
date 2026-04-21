@@ -13,6 +13,21 @@ Commands: `init`, `sync`, `watch`, `status`
 
 Flags: `-config`, `-credentials`, `-token`, `-state`, `-v`
 
+## Config (`config.yaml`)
+
+```yaml
+direction: "both"  # both, local_to_remote, remote_to_local
+conflict_resolution: "newest"  # newest, local, remote
+```
+
+- `direction`: sync direction
+  - `both` - sync both ways (default)
+  - `local_to_remote` - only upload
+  - `remote_to_local` - only download
+- `conflict_resolution`: how to handle conflicts when file exists in both with different content
+
+Deletions are synced based on direction (tracked via `state.yaml`).
+
 ## Key Files
 
 - Binary: `./gdrive-sync` (not committed)

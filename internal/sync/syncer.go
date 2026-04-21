@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -15,11 +16,12 @@ import (
 type Operation string
 
 const (
-	OpUpload   Operation = "upload"
-	OpDownload Operation = "download"
-	OpDelete   Operation = "delete"
-	OpUpdate   Operation = "update"
-	OpSkip     Operation = "skip"
+	OpUpload      Operation = "upload"
+	OpDownload   Operation = "download"
+	OpDelete     Operation = "delete"
+	OpDeleteLocal Operation = "delete_local"
+	OpUpdate     Operation = "update"
+	OpSkip       Operation = "skip"
 )
 
 type SyncAction struct {
@@ -31,22 +33,24 @@ type SyncAction struct {
 }
 
 type Syncer struct {
-	driveClient    *drive.Client
+	driveClient   *drive.Client
 	localScanner  *local.Scanner
 	statePath     string
 	state         *config.State
 	conflictRes   string
+	direction     string
 	logger        *log.Logger
 }
 
-func New(driveClient *drive.Client, localScanner *local.Scanner, statePath, conflictRes string, logger *log.Logger) *Syncer {
+func New(driveClient *drive.Client, localScanner *local.Scanner, statePath, conflictRes, direction string, logger *log.Logger) *Syncer {
 	return &Syncer{
 		driveClient:   driveClient,
 		localScanner:  localScanner,
-		statePath:     statePath,
-		state:         &config.State{DriveFiles: make(map[string]config.FileState)},
+		statePath:    statePath,
+		state:        &config.State{DriveFiles: make(map[string]config.FileState)},
 		conflictRes:  conflictRes,
-		logger:        logger,
+		direction:   direction,
+		logger:       logger,
 	}
 }
 
@@ -78,7 +82,8 @@ func (s *Syncer) Sync(ctx context.Context) ([]SyncAction, error) {
 	}
 	s.logger.Printf("Found %d Drive files", len(driveFiles))
 
-	actions := s.calculateActions(localFiles, driveFiles)
+	actions := s.detectDeletions(localFiles, driveFiles)
+	actions = append(actions, s.calculateActions(localFiles, driveFiles)...)
 
 	var pendingCount int
 	for _, action := range actions {
@@ -103,6 +108,42 @@ func (s *Syncer) Sync(ctx context.Context) ([]SyncAction, error) {
 	return actions, nil
 }
 
+func (s *Syncer) detectDeletions(localFiles map[string]*local.FileInfo, driveFiles map[string]*drive.FileInfo) []SyncAction {
+	var actions []SyncAction
+
+	if s.direction == "both" || s.direction == "local_to_remote" {
+		for path := range s.state.LocalFiles {
+			if _, exists := localFiles[path]; !exists {
+				driveFile, driveExists := driveFiles[path]
+				if driveExists {
+					actions = append(actions, SyncAction{
+						Operation: OpDelete,
+						Path:       path,
+						DriveID:    driveFile.ID,
+					})
+				}
+			}
+		}
+	}
+
+	if s.direction == "both" || s.direction == "remote_to_local" {
+		for path := range s.state.DriveFiles {
+			if _, exists := driveFiles[path]; !exists {
+				localExists := localFiles[path]
+				if localExists != nil {
+					actions = append(actions, SyncAction{
+						Operation: OpDeleteLocal,
+						Path:       path,
+						LocalPath:  filepath.Join(s.localScanner.RootPath, path),
+					})
+				}
+			}
+		}
+	}
+
+	return actions
+}
+
 func (s *Syncer) calculateActions(localFiles map[string]*local.FileInfo, driveFiles map[string]*drive.FileInfo) []SyncAction {
 	var actions []SyncAction
 
@@ -110,13 +151,15 @@ func (s *Syncer) calculateActions(localFiles map[string]*local.FileInfo, driveFi
 		driveFile, exists := driveFiles[path]
 
 		if !exists {
-			actions = append(actions, SyncAction{
-				Operation: OpUpload,
-				Path:       path,
-				LocalPath:  filepath.Join(s.localScanner.RootPath, path),
-				MD5:        localFile.MD5,
-				DriveID:    "",
-			})
+			if s.direction == "both" || s.direction == "local_to_remote" {
+				actions = append(actions, SyncAction{
+					Operation: OpUpload,
+					Path:       path,
+					LocalPath:  filepath.Join(s.localScanner.RootPath, path),
+					MD5:        localFile.MD5,
+					DriveID:    "",
+				})
+			}
 			continue
 		}
 
@@ -125,23 +168,7 @@ func (s *Syncer) calculateActions(localFiles map[string]*local.FileInfo, driveFi
 
 			switch s.conflictRes {
 			case "local":
-				actions = append(actions, SyncAction{
-					Operation: OpUpload,
-					Path:       path,
-					LocalPath:  filepath.Join(s.localScanner.RootPath, path),
-					DriveID:    driveFile.ID,
-					MD5:        localFile.MD5,
-				})
-			case "remote":
-				actions = append(actions, SyncAction{
-					Operation: OpDownload,
-					Path:       path,
-					LocalPath:  filepath.Join(s.localScanner.RootPath, path),
-					DriveID:    driveFile.ID,
-					MD5:        driveFile.MD5,
-				})
-			case "newest":
-				if localNewer {
+				if s.direction == "both" || s.direction == "local_to_remote" {
 					actions = append(actions, SyncAction{
 						Operation: OpUpload,
 						Path:       path,
@@ -149,7 +176,9 @@ func (s *Syncer) calculateActions(localFiles map[string]*local.FileInfo, driveFi
 						DriveID:    driveFile.ID,
 						MD5:        localFile.MD5,
 					})
-				} else {
+				}
+			case "remote":
+				if s.direction == "both" || s.direction == "remote_to_local" {
 					actions = append(actions, SyncAction{
 						Operation: OpDownload,
 						Path:       path,
@@ -157,6 +186,29 @@ func (s *Syncer) calculateActions(localFiles map[string]*local.FileInfo, driveFi
 						DriveID:    driveFile.ID,
 						MD5:        driveFile.MD5,
 					})
+				}
+			case "newest":
+				if s.direction == "both" || s.direction == "local_to_remote" {
+					if localNewer {
+						actions = append(actions, SyncAction{
+							Operation: OpUpload,
+							Path:       path,
+							LocalPath:  filepath.Join(s.localScanner.RootPath, path),
+							DriveID:    driveFile.ID,
+							MD5:        localFile.MD5,
+						})
+					}
+				}
+				if s.direction == "both" || s.direction == "remote_to_local" {
+					if !localNewer {
+						actions = append(actions, SyncAction{
+							Operation: OpDownload,
+							Path:       path,
+							LocalPath:  filepath.Join(s.localScanner.RootPath, path),
+							DriveID:    driveFile.ID,
+							MD5:        driveFile.MD5,
+						})
+					}
 				}
 			default:
 				actions = append(actions, SyncAction{
@@ -172,15 +224,17 @@ func (s *Syncer) calculateActions(localFiles map[string]*local.FileInfo, driveFi
 		}
 	}
 
-	for path, driveFile := range driveFiles {
-		if _, exists := localFiles[path]; !exists {
-			actions = append(actions, SyncAction{
-				Operation: OpDownload,
-				Path:       path,
-				LocalPath:  filepath.Join(s.localScanner.RootPath, path),
-				DriveID:    driveFile.ID,
-				MD5:        driveFile.MD5,
-			})
+	if s.direction == "both" || s.direction == "remote_to_local" {
+		for path, driveFile := range driveFiles {
+			if _, exists := localFiles[path]; !exists {
+				actions = append(actions, SyncAction{
+					Operation: OpDownload,
+					Path:       path,
+					LocalPath:  filepath.Join(s.localScanner.RootPath, path),
+					DriveID:    driveFile.ID,
+					MD5:        driveFile.MD5,
+				})
+			}
 		}
 	}
 
@@ -230,6 +284,22 @@ func (s *Syncer) executeActions(ctx context.Context, actions []SyncAction) error
 			}
 			s.logger.Printf("Downloaded: %s", action.Path)
 
+		case OpDelete:
+			if err := s.driveClient.DeleteFile(ctx, action.DriveID); err != nil {
+				s.logger.Printf("ERROR deleting from Drive %s: %v", action.Path, err)
+				continue
+			}
+			s.logger.Printf("Deleted from Drive: %s", action.Path)
+			delete(s.state.DriveFiles, action.Path)
+
+		case OpDeleteLocal:
+			if err := os.Remove(action.LocalPath); err != nil {
+				s.logger.Printf("ERROR deleting local file %s: %v", action.Path, err)
+				continue
+			}
+			s.logger.Printf("Deleted local file: %s", action.Path)
+			delete(s.state.LocalFiles, action.Path)
+
 		case OpUpdate:
 			if err := s.updateFile(ctx, action); err != nil {
 				s.logger.Printf("ERROR updating %s: %v", action.Path, err)
@@ -243,6 +313,15 @@ func (s *Syncer) executeActions(ctx context.Context, actions []SyncAction) error
 			Name:         filepath.Base(action.Path),
 			MD5:          action.MD5,
 			ModifiedTime: time.Now().Unix(),
+		}
+	}
+
+	for path, localFile := range s.localScanner.LastScan {
+		s.state.LocalFiles[path] = config.FileState{
+			ID:           "",
+			Name:         filepath.Base(path),
+			MD5:          localFile.MD5,
+			ModifiedTime: localFile.ModifiedTime.Unix(),
 		}
 	}
 

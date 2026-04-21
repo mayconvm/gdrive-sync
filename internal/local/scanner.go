@@ -22,6 +22,7 @@ type FileInfo struct {
 type Scanner struct {
 	RootPath        string
 	ignorePatterns []string
+	LastScan        map[string]*FileInfo
 }
 
 func New(rootPath string, ignorePatterns []string) *Scanner {
@@ -33,6 +34,7 @@ func New(rootPath string, ignorePatterns []string) *Scanner {
 
 func (s *Scanner) Scan() (map[string]*FileInfo, error) {
 	files := make(map[string]*FileInfo)
+	s.LastScan = make(map[string]*FileInfo)
 
 	err := filepath.Walk(s.RootPath, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -65,6 +67,7 @@ func (s *Scanner) Scan() (map[string]*FileInfo, error) {
 		}
 
 		files[relPath] = fileInfo
+		s.LastScan[relPath] = fileInfo
 		return nil
 	})
 

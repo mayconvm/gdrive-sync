@@ -3,6 +3,7 @@ drive_folder: "Backup/"
 sync_interval: 10
 watch_mode: true
 conflict_resolution: "newest"
+direction: "both"  # both, local_to_remote, remote_to_local
 ignore_patterns:
   - "*.tmp"
   - "*.log"
